@@ -57,9 +57,6 @@ const cardDatabase = [
   { id: 40, name: "閉ざされし暗黒の扉", cost: 13, tribe: "悪魔", power: 6666, effect: "・このモンスターは攻撃できない。<br>・自分のターン開始時、このモンスターを破壊する。そのあとカードを5枚引き、手札からコストが8以下の「種族：悪魔」を場に出す。", evol: false, unique: true, type: "モンスター", set: "第1弾", image: "images/test.png" }
 ];
 
-let currentUser = localStorage.getItem('deckUser') || null;
-let myDeck = {}; 
-let mySavedDecks = {}; 
 
 const poolEl = document.getElementById('card-pool');
 const deckListEl = document.getElementById('deck-list');
@@ -80,39 +77,86 @@ const deckNameInput = document.getElementById('deck-name-input');
 const savedDecksListEl = document.getElementById('saved-decks-list');
 
 // ---------------------------------------------------
-// ログイン・初期化
+// Firebase ログイン・初期化機能
 // ---------------------------------------------------
-function checkLogin() {
-  if (currentUser) {
+let currentUser = null;
+let myDeck = {}; 
+let mySavedDecks = {}; 
+
+// ▼ 1. Firebaseがログイン状態を常に監視する機能
+auth.onAuthStateChanged(async (user) => {
+  if (user) {
+    // ログイン成功時
+    currentUser = user.uid; // Firebaseが発行する世界で一つのID
     document.getElementById('login-screen').style.display = 'none';
     document.getElementById('welcome-screen').style.display = 'block';
-    document.getElementById('user-greeting').textContent = `ようこそ、${currentUser}`;
+    document.getElementById('user-greeting').textContent = `ようこそ、${user.email} さん`;
     document.getElementById('main-content').style.display = 'block';
-    mySavedDecks = JSON.parse(localStorage.getItem(`decks_${currentUser}`)) || {};
-    myDeck = JSON.parse(localStorage.getItem(`current_${currentUser}`)) || {};
+    
+    // 【変更】Firestore（クラウド）から自分のデッキデータを取ってくる！
+    try {
+      const docRef = db.collection("users").doc(currentUser);
+      const docSnap = await docRef.get();
+      if (docSnap.exists) {
+        const data = docSnap.data();
+        mySavedDecks = data.savedDecks || {};
+        myDeck = data.currentDeck || {};
+      } else {
+        mySavedDecks = {};
+        myDeck = {};
+      }
+    } catch (error) {
+      console.error("クラウドからのデータ読み込みに失敗しました:", error);
+    }
+
     renderPool();
     renderDeck();
     renderSavedDecks();
   } else {
+    // ログアウト状態
+    currentUser = null;
     document.getElementById('login-screen').style.display = 'block';
     document.getElementById('welcome-screen').style.display = 'none';
     document.getElementById('main-content').style.display = 'none';
   }
-}
+});
 
+// ▼ 2. 新規登録（アカウント作成）ボタンの処理
+document.getElementById('signup-btn').addEventListener('click', () => {
+  const email = document.getElementById('email-input').value;
+  const password = document.getElementById('password-input').value;
+  document.getElementById('login-error').textContent = "";
+
+  auth.createUserWithEmailAndPassword(email, password)
+    .then((userCredential) => {
+      alert("アカウント作成に成功しました！");
+    })
+    .catch((error) => {
+      document.getElementById('login-error').textContent = "エラー: " + error.message;
+    });
+});
+
+// ▼ 3. ログインボタンの処理
 document.getElementById('login-btn').addEventListener('click', () => {
-  const name = document.getElementById('username-input').value.trim();
-  if (name) { currentUser = name; localStorage.setItem('deckUser', currentUser); checkLogin(); }
+  const email = document.getElementById('email-input').value;
+  const password = document.getElementById('password-input').value;
+  document.getElementById('login-error').textContent = "";
+
+  auth.signInWithEmailAndPassword(email, password)
+    .catch((error) => {
+      document.getElementById('login-error').textContent = "ログインに失敗しました。アドレスかパスワードが違います。";
+    });
 });
 
+// ▼ 4. ログアウトボタンの処理
 document.getElementById('logout-btn').addEventListener('click', () => {
-  currentUser = null; localStorage.removeItem('deckUser'); checkLogin();
+  auth.signOut().then(() => {
+    alert("ログアウトしました");
+  });
 });
-
-checkLogin();
 
 // ---------------------------------------------------
-// カード検索・絞り込み（★弾数を追加）
+// カード検索・絞り込み
 // ---------------------------------------------------
 [searchBox, filterType, filterTribe, filterSet, filterCost, filterPowerMin, filterPowerMax].forEach(el => {
   el.addEventListener('input', renderPool);
@@ -129,7 +173,18 @@ function renderPool() {
 
   const filtered = cardDatabase.filter(card => {
     const matchKeyword = card.name.includes(keyword) || card.effect.includes(keyword);
-    const matchType = typeVal === "" || card.type === typeVal;
+    
+    // ▼ ここから変更：選ばれた項目によってチェックする場所を変える！
+    let matchType = false;
+    if (typeVal === "") {
+      matchType = true; // 「すべての種類」なら全部OK
+    } else if (typeVal === "ユニーク") {
+      matchType = card.unique === true; // 「ユニーク」ならuniqueがtrueのカードだけOK
+    } else {
+      matchType = card.type === typeVal; // 「モンスター」「呪文」などなら通常のtypeチェック
+    }
+    // ▲ ここまで変更
+
     const matchTribe = tribeVal === "" || card.tribe.includes(tribeVal);
     const matchSet = setVal === "" || card.set === setVal;
     const matchCost = isNaN(costVal) || card.cost === costVal;
@@ -137,6 +192,8 @@ function renderPool() {
 
     return matchKeyword && matchType && matchTribe && matchSet && matchCost && matchPower;
   });
+
+  // ...(以下、poolEl.innerHTML = ''; などはそのままです)...
 
   poolEl.innerHTML = '';
   filtered.forEach(card => {
@@ -159,7 +216,6 @@ function renderPool() {
   });
 }
 
-// ---（以下、addCard, removeCard, renderDeck, saveBtnなどは前回と同じ）---
 function addCard(id) {
   const card = cardDatabase.find(c => c.id === id);
   if (getTotalCount() >= 40) return alert("デッキは最大40枚です！");
@@ -173,8 +229,13 @@ function removeCard(id) {
   if (myDeck[id] > 0) { myDeck[id]--; if (myDeck[id] === 0) delete myDeck[id]; saveCurrentState(); }
 }
 
+// 【変更】作成中のデッキもクラウドに自動保存する
 function saveCurrentState() {
-  localStorage.setItem(`current_${currentUser}`, JSON.stringify(myDeck));
+  if (currentUser) {
+    db.collection("users").doc(currentUser).set({
+      currentDeck: myDeck
+    }, { merge: true });
+  }
   renderDeck();
 }
 
@@ -204,8 +265,6 @@ function renderDeck() {
   uniqueStatusEl.style.color = hasUnique ? "#27ae60" : "#e74c3c";
   
   const isComplete = totalCards === 40 && hasUnique;
-  
-  // ★ 変更点：メッセージを少し親切にして、保存ボタンを常に有効にしました
   if (isComplete) {
     messageEl.textContent = "✨ デッキ完成！";
     messageEl.className = "complete";
@@ -213,19 +272,30 @@ function renderDeck() {
     messageEl.textContent = "デッキ未完成（作成途中でも保存できます）";
     messageEl.className = "incomplete";
   }
-  
-  // ★ 変更点：常に false (無効化しない) にすることで、いつでも保存可能になります
   saveBtn.disabled = false; 
 }
 
-saveBtn.addEventListener('click', () => {
+// 【変更】名前を付けた完成デッキをクラウドに保存する
+saveBtn.addEventListener('click', async () => {
   const deckName = deckNameInput.value.trim();
   if (!deckName) return alert("デッキ名を入力してください");
+  
+  saveBtn.textContent = "保存中..."; // ボタンの文字を一時的に変える
   mySavedDecks[deckName] = Object.assign({}, myDeck);
-  localStorage.setItem(`decks_${currentUser}`, JSON.stringify(mySavedDecks));
-  alert(`「${deckName}」を保存しました！`);
-  deckNameInput.value = "";
-  renderSavedDecks();
+  
+  try {
+    await db.collection("users").doc(currentUser).set({
+      savedDecks: mySavedDecks
+    }, { merge: true });
+    
+    alert(`「${deckName}」をクラウドに保存しました！`);
+    deckNameInput.value = "";
+    renderSavedDecks();
+  } catch (error) {
+    alert("保存に失敗しました: " + error.message);
+  } finally {
+    saveBtn.textContent = "現在のデッキを保存"; // 文字を戻す
+  }
 });
 
 function renderSavedDecks() {
@@ -256,14 +326,142 @@ function loadDeck(name) {
   }
 }
 
-function deleteDeck(name) {
+// 【変更】削除した時もクラウドからデータを消す
+async function deleteDeck(name) {
   if(confirm(`デッキ「${name}」を完全に削除しますか？`)) {
     delete mySavedDecks[name];
-    localStorage.setItem(`decks_${currentUser}`, JSON.stringify(mySavedDecks));
-    renderSavedDecks();
+    try {
+      await db.collection("users").doc(currentUser).set({
+        savedDecks: mySavedDecks
+      }, { merge: true });
+      renderSavedDecks();
+    } catch (error) {
+      alert("削除に失敗しました: " + error.message);
+    }
   }
 }
 
 function getTotalCount() { let t = 0; for (let i in myDeck) t += myDeck[i]; return t; }
 function hasUniqueCard() { for (let i in myDeck) { const c = cardDatabase.find(x => x.id == parseInt(i)); if (c && c.unique) return true; } return false; }
 document.getElementById('clear-deck-btn').addEventListener('click', () => { if(confirm("リセットしますか？")) { myDeck = {}; saveCurrentState(); } });
+
+// ---------------------------------------------------
+// カテゴリ切り替え（デッキ作成 ⇔ オンライン対戦）
+// ---------------------------------------------------
+const tabDeckBtn = document.getElementById('tab-deck-btn');
+const tabBattleBtn = document.getElementById('tab-battle-btn');
+const categoryDeck = document.getElementById('category-deck');
+const categoryBattle = document.getElementById('category-battle');
+
+// 「デッキ作成」ボタンを押したとき
+tabDeckBtn.addEventListener('click', () => {
+  // 画面の表示切り替え
+  categoryDeck.style.display = 'block';
+  categoryBattle.style.display = 'none';
+  
+  // ボタンの色を切り替え（青色をデッキ側へ）
+  tabDeckBtn.style.backgroundColor = '#3498db';
+  tabDeckBtn.style.color = 'white';
+  tabBattleBtn.style.backgroundColor = '#ecf0f1';
+  tabBattleBtn.style.color = '#333';
+});
+
+// 「オンライン対戦」ボタンを押したとき
+tabBattleBtn.addEventListener('click', () => {
+  // 画面の表示切り替え
+  categoryDeck.style.display = 'none';
+  categoryBattle.style.display = 'block';
+  
+  // ボタンの色を切り替え（赤色を対戦側へ）
+  tabBattleBtn.style.backgroundColor = '#e74c3c';
+  tabBattleBtn.style.color = 'white';
+  tabDeckBtn.style.backgroundColor = '#ecf0f1';
+  tabDeckBtn.style.color = '#333';
+});
+// ---------------------------------------------------
+// オンライン対戦：ロビー（マッチング）機能
+// ---------------------------------------------------
+const createRoomBtn = document.getElementById('create-room-btn');
+const joinRoomBtn = document.getElementById('join-room-btn');
+const roomIdInput = document.getElementById('room-id-input');
+const lobbyStatus = document.getElementById('lobby-status');
+
+let currentRoomId = null; 
+let unsubscribeRoom = null;
+
+// ▼ 1. 部屋を作る（ホスト側）
+createRoomBtn.addEventListener('click', async () => {
+  console.log("🐾 ボタンが押されました！デッキ枚数:", getTotalCount());
+  if (getTotalCount() < 40) return alert("対戦するにはデッキを完成させてください！");
+  
+  createRoomBtn.disabled = true;
+  lobbyStatus.innerHTML = "部屋を作成中...";
+
+  try {
+    const roomRef = await db.collection("matches").add({
+      player1: currentUser,
+      player2: null,
+      status: "waiting",
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+
+    currentRoomId = roomRef.id;
+    console.log("🐾 部屋作成成功！ ID:", currentRoomId);
+    lobbyStatus.innerHTML = `部屋を作成しました！<br>相手にこのIDを教えてください: <span style="color: #e74c3c; font-size: 1.2rem; user-select: all;">${currentRoomId}</span><br>⏳ 相手の参加を待っています...`;
+
+    unsubscribeRoom = db.collection("matches").doc(currentRoomId).onSnapshot((doc) => {
+      const data = doc.data();
+      if (data && data.player2 && data.status === "playing") {
+        lobbyStatus.innerHTML = "相手が参加しました！対戦準備中...";
+        document.getElementById('battle-lobby').style.display = 'none';
+        document.getElementById('battle-board').style.display = 'block';
+      }
+    });
+
+  } catch (error) {
+    console.error("エラー発生:", error);
+    lobbyStatus.innerHTML = "エラーが発生しました: " + error.message;
+    createRoomBtn.disabled = false;
+  }
+});
+
+// ▼ 2. 部屋に参加する（ゲスト側）
+joinRoomBtn.addEventListener('click', async () => {
+  if (getTotalCount() < 40) return alert("対戦するにはデッキを完成させてください！");
+  
+  const roomId = roomIdInput.value.trim();
+  if (!roomId) return alert("ルームIDを入力してください");
+
+  joinRoomBtn.disabled = true;
+  lobbyStatus.innerHTML = "部屋を探しています...";
+
+  try {
+    const roomRef = db.collection("matches").doc(roomId);
+    const docSnap = await roomRef.get();
+
+    if (docSnap.exists) {
+      const data = docSnap.data();
+      
+      if (data.status === "waiting" && !data.player2) {
+        await roomRef.update({
+          player2: currentUser,
+          status: "playing"
+        });
+        
+        currentRoomId = roomId;
+        lobbyStatus.innerHTML = "部屋に参加しました！対戦準備中...";
+        document.getElementById('battle-lobby').style.display = 'none';
+        document.getElementById('battle-board').style.display = 'block';
+      } else {
+        lobbyStatus.innerHTML = "❌ この部屋はすでに対戦中か、満員です。";
+        joinRoomBtn.disabled = false;
+      }
+    } else {
+      lobbyStatus.innerHTML = "❌ そのIDの部屋は見つかりませんでした。";
+      joinRoomBtn.disabled = false;
+    }
+  } catch (error) {
+    lobbyStatus.innerHTML = "エラーが発生しました: " + error.message;
+    joinRoomBtn.disabled = false;
+  }
+});
